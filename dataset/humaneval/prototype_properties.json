@@ -1,0 +1,198 @@
+{
+  "source": "offline_structured_fixture_for_pipeline_smoke_test",
+  "note": "Use --extractor llm for live model extraction. These executable fixtures make the prototype reproducible without API credentials.",
+  "tasks": {
+    "Python/0": [
+      {
+        "property_id": "p0_oracle",
+        "family": "oracle",
+        "description": "The answer is true exactly when a distinct pair is closer than threshold.",
+        "input_conditions": "numbers is a finite list of finite floats and threshold is a finite non-negative float",
+        "expected_behavior": "Return any(abs(x-y) < threshold) over distinct positions.",
+        "strategy": "st.tuples(st.lists(st.floats(min_value=-20, max_value=20, allow_nan=False, allow_infinity=False), min_size=0, max_size=8), st.floats(min_value=0, max_value=10, allow_nan=False, allow_infinity=False))",
+        "check": "result == any(abs(x - y) < args[1] for i, x in enumerate(args[0]) for j, y in enumerate(args[0]) if i != j)"
+      },
+      {
+        "property_id": "p0_singleton",
+        "family": "boundary",
+        "description": "A list with fewer than two elements has no close pair.",
+        "input_conditions": "numbers has zero or one finite element; threshold is non-negative",
+        "expected_behavior": "Return false.",
+        "strategy": "st.tuples(st.lists(st.floats(min_value=-20, max_value=20, allow_nan=False, allow_infinity=False), min_size=0, max_size=1), st.floats(min_value=0, max_value=10, allow_nan=False, allow_infinity=False))",
+        "check": "result is False"
+      },
+      {
+        "property_id": "p0_translate",
+        "family": "metamorphic",
+        "description": "Translating every number by the same offset preserves pair distances.",
+        "input_conditions": "finite list, finite threshold and finite offset",
+        "expected_behavior": "The result is invariant under translation.",
+        "strategy": "st.tuples(st.lists(st.integers(min_value=-20, max_value=20), min_size=0, max_size=8), st.integers(min_value=0, max_value=10), st.integers(min_value=-10, max_value=10)).map(lambda x: (x[0], x[1], x[2]))",
+        "call_args": "args[:2]",
+        "check": "result == candidate([x + args[2] for x in args[0]], args[1])"
+      },
+      {
+        "property_id": "p0_invalid_inclusive",
+        "family": "spurious",
+        "description": "Incorrectly treats equality with the threshold as close.",
+        "input_conditions": "two integers and a non-negative threshold",
+        "expected_behavior": "Return true for distance less than or equal to threshold.",
+        "strategy": "st.tuples(st.lists(st.integers(min_value=-5, max_value=5), min_size=2, max_size=5), st.integers(min_value=0, max_value=5))",
+        "check": "result == any(abs(x - y) <= args[1] for i, x in enumerate(args[0]) for j, y in enumerate(args[0]) if i != j)"
+      }
+    ],
+    "Python/1": [
+      {
+        "property_id": "p1_oracle",
+        "family": "oracle",
+        "description": "The returned groups reconstruct the input after spaces are removed and each group is balanced.",
+        "input_conditions": "input contains one or more non-overlapping balanced parenthesis groups and optional spaces",
+        "expected_behavior": "Return every top-level group separately, without spaces.",
+        "strategy": "st.sampled_from([('( )',), ('() (())',), ('(()()) ((())) ()',), ('(()) () (()())',), ('((()))',)])",
+        "check": "''.join(result) == args[0].replace(' ', '') and all(g and sum(1 if c == '(' else -1 for c in g) == 0 and all(sum(1 if c == '(' else -1 for c in g[:i+1]) >= 0 for i in range(len(g))) for g in result)"
+      },
+      {
+        "property_id": "p1_format",
+        "family": "range",
+        "description": "Outputs contain only parentheses and no spaces.",
+        "input_conditions": "valid grouped parenthesis input",
+        "expected_behavior": "Every returned string contains only '(' and ')'.",
+        "strategy": "st.sampled_from([('( )',), ('() (())',), ('(()()) ((())) ()',), ('(()) () (()())',)])",
+        "check": "isinstance(result, list) and all(set(g) <= {'(', ')'} for g in result)"
+      },
+      {
+        "property_id": "p1_empty",
+        "family": "boundary",
+        "description": "An empty input contains no groups.",
+        "input_conditions": "input is empty or spaces only",
+        "expected_behavior": "Return an empty list.",
+        "strategy": "st.sampled_from([('',), (' ',), ('   ',)])",
+        "check": "result == []"
+      },
+      {
+        "property_id": "p1_invalid_spaces",
+        "family": "spurious",
+        "description": "Incorrectly requires spaces to be preserved.",
+        "input_conditions": "valid input containing spaces",
+        "expected_behavior": "Joining outputs equals the original string including spaces.",
+        "strategy": "st.sampled_from([('( )',), ('() (())',)])",
+        "check": "''.join(result) == args[0]"
+      }
+    ],
+    "Python/2": [
+      {
+        "property_id": "p2_oracle",
+        "family": "oracle",
+        "description": "The decimal part equals number minus its floor.",
+        "input_conditions": "number is a finite non-negative float",
+        "expected_behavior": "Return number - floor(number).",
+        "strategy": "st.tuples(st.floats(min_value=0, max_value=1000000, allow_nan=False, allow_infinity=False))",
+        "check": "math.isclose(result, args[0] - math.floor(args[0]), rel_tol=1e-9, abs_tol=1e-9)"
+      },
+      {
+        "property_id": "p2_range",
+        "family": "range",
+        "description": "A decimal part is at least zero and less than one.",
+        "input_conditions": "number is finite and non-negative",
+        "expected_behavior": "Return a value in [0, 1).",
+        "strategy": "st.tuples(st.floats(min_value=0, max_value=1000000, allow_nan=False, allow_infinity=False))",
+        "check": "0 <= result < 1"
+      },
+      {
+        "property_id": "p2_shift",
+        "family": "metamorphic",
+        "description": "Adding a non-negative integer does not change the decimal part.",
+        "input_conditions": "number is finite and non-negative; shift is a non-negative integer",
+        "expected_behavior": "The result is invariant under an integer shift.",
+        "strategy": "st.tuples(st.floats(min_value=0, max_value=1000, allow_nan=False, allow_infinity=False), st.integers(min_value=0, max_value=100))",
+        "call_args": "args[:1]",
+        "check": "math.isclose(result, candidate(args[0] + args[1]), rel_tol=1e-9, abs_tol=1e-9)"
+      },
+      {
+        "property_id": "p2_invalid_positive",
+        "family": "spurious",
+        "description": "Incorrectly excludes integral inputs.",
+        "input_conditions": "number is a non-negative integer represented as float",
+        "expected_behavior": "Return a strictly positive value.",
+        "strategy": "st.tuples(st.integers(min_value=0, max_value=100).map(float))",
+        "check": "result > 0"
+      }
+    ],
+    "Python/3": [
+      {
+        "property_id": "p3_oracle",
+        "family": "oracle",
+        "description": "The answer is true exactly when some prefix balance is negative.",
+        "input_conditions": "operations is a finite list of integers",
+        "expected_behavior": "Return whether any prefix sum is below zero.",
+        "strategy": "st.tuples(st.lists(st.integers(min_value=-20, max_value=20), min_size=0, max_size=12))",
+        "check": "result == any(sum(args[0][:i+1]) < 0 for i in range(len(args[0])))"
+      },
+      {
+        "property_id": "p3_empty",
+        "family": "boundary",
+        "description": "No operation cannot make the account negative.",
+        "input_conditions": "operations is empty",
+        "expected_behavior": "Return false.",
+        "strategy": "st.just(([],))",
+        "check": "result is False"
+      },
+      {
+        "property_id": "p3_type",
+        "family": "range",
+        "description": "The detector always returns a boolean.",
+        "input_conditions": "operations is a finite list of integers",
+        "expected_behavior": "Return bool.",
+        "strategy": "st.tuples(st.lists(st.integers(min_value=-20, max_value=20), min_size=0, max_size=12))",
+        "check": "type(result) is bool"
+      },
+      {
+        "property_id": "p3_invalid_final",
+        "family": "spurious",
+        "description": "Incorrectly checks only the final balance.",
+        "input_conditions": "operations is a finite list of integers",
+        "expected_behavior": "Return whether total sum is negative.",
+        "strategy": "st.tuples(st.lists(st.integers(min_value=-10, max_value=10), min_size=0, max_size=8))",
+        "check": "result == (sum(args[0]) < 0)"
+      }
+    ],
+    "Python/4": [
+      {
+        "property_id": "p4_oracle",
+        "family": "oracle",
+        "description": "MAD equals the average absolute distance from the arithmetic mean.",
+        "input_conditions": "numbers is a non-empty finite list of finite floats",
+        "expected_behavior": "Return sum(abs(x-mean))/len(numbers).",
+        "strategy": "st.tuples(st.lists(st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False), min_size=1, max_size=10))",
+        "check": "math.isclose(result, sum(abs(x - (sum(args[0]) / len(args[0]))) for x in args[0]) / len(args[0]), rel_tol=1e-8, abs_tol=1e-8)"
+      },
+      {
+        "property_id": "p4_nonnegative",
+        "family": "range",
+        "description": "Mean absolute deviation cannot be negative.",
+        "input_conditions": "numbers is a non-empty finite list",
+        "expected_behavior": "Return a non-negative number.",
+        "strategy": "st.tuples(st.lists(st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False), min_size=1, max_size=10))",
+        "check": "result >= 0"
+      },
+      {
+        "property_id": "p4_constant",
+        "family": "boundary",
+        "description": "A constant data set has zero deviation.",
+        "input_conditions": "numbers is a non-empty constant list",
+        "expected_behavior": "Return zero.",
+        "strategy": "st.tuples(st.integers(min_value=-20, max_value=20), st.integers(min_value=1, max_value=8)).map(lambda x: ([float(x[0])] * x[1],))",
+        "check": "math.isclose(result, 0.0, abs_tol=1e-9)"
+      },
+      {
+        "property_id": "p4_invalid_range",
+        "family": "spurious",
+        "description": "Incorrectly equates MAD with the full range.",
+        "input_conditions": "numbers is a non-empty finite list",
+        "expected_behavior": "Return max(numbers)-min(numbers).",
+        "strategy": "st.tuples(st.lists(st.integers(min_value=-10, max_value=10).map(float), min_size=1, max_size=8))",
+        "check": "math.isclose(result, max(args[0]) - min(args[0]), rel_tol=1e-9, abs_tol=1e-9)"
+      }
+    ]
+  }
+}

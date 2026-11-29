@@ -37,7 +37,13 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    # Loading a local .env file is optional. Provider wrappers still work when
+    # credentials are supplied through normal process environment variables.
+    def load_dotenv(*args: Any, **kwargs: Any) -> bool:
+        return False
 
 load_dotenv()
 

@@ -77,6 +77,20 @@ DEFAULT_PROMPT_MODES = [
 ]
 
 
+def load_task_id_filter(path: Path) -> Set[str]:
+    """Load task ids from an experiment manifest or a JSON list."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(payload, dict):
+        values = payload.get("evaluation_task_ids")
+    else:
+        values = payload
+    if not isinstance(values, list) or not values:
+        raise ValueError(
+            f"{path} must be a JSON list or contain a non-empty evaluation_task_ids list"
+        )
+    return {str(value) for value in values}
+
+
 def read_jsonl_tolerant(path: Path) -> List[Dict[str, Any]]:
     if not path.exists():
         return []
@@ -381,6 +395,10 @@ def main() -> None:
     ap.add_argument("--dataset", required=True, help="Path to paired dataset (JSON/JSONL)")
     ap.add_argument("--benchmark", required=True, help="Benchmark name for bookkeeping (e.g., humaneval, mbpp, quixbugs)")
     ap.add_argument("--out_dir", required=True, help="Directory to write outputs")
+    ap.add_argument(
+        "--task_ids_file", type=Path, default=None,
+        help="JSON experiment manifest (evaluation_task_ids) or JSON list used to filter tasks",
+    )
 
     ap.add_argument("--models", nargs="+", default=DEFAULT_MODELS, help="List of judge models to run")
     ap.add_argument(
@@ -404,6 +422,17 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     data = load_data(args.dataset)
+    if args.task_ids_file is not None:
+        selected_ids = load_task_id_filter(args.task_ids_file)
+        data = [item for item in data if str(item.get("task_id")) in selected_ids]
+        found_ids = {str(item.get("task_id")) for item in data}
+        missing_ids = selected_ids - found_ids
+        if missing_ids:
+            raise ValueError(
+                f"{args.task_ids_file}: {len(missing_ids)} task ids are absent from the dataset; "
+                f"examples={sorted(missing_ids)[:5]}"
+            )
+        print(f"[FILTER] selected {len(data)} tasks from {args.task_ids_file}")
     samples = expand_paired_dataset(data)
     if args.max_items and args.max_items > 0:
         samples = samples[: args.max_items]

@@ -6,6 +6,66 @@ This repository contains code to reproduce experiments from our paper on **LLM r
 
 ---
 
+## Property-testing prototype (HumanEval)
+
+`code/property_pipeline.py` implements a small, leakage-aware prototype for
+structured property extraction, reference validation, bug-detection profiling,
+greedy set cover, and held-out evaluation with Hypothesis. The default split
+uses `Python/0..2` only for selection and `Python/3..4` only for final metrics.
+Because paired HumanEval contains one mutant per function, set cover selects
+transferable property *families* on training tasks, then instantiates those
+families on held-out tasks without looking at held-out buggy behavior.
+
+Install and run the fully reproducible offline smoke test:
+
+```bash
+pip install -r requirements.txt
+python code/property_pipeline.py --extractor fixture --output-dir outputs/property_prototype
+pytest -q
+```
+
+The fixture is structured exactly like extracted model output and is useful
+when API credentials are unavailable. To perform live extraction through the
+repository's existing model wrappers:
+
+```bash
+python code/property_pipeline.py \
+  --extractor llm \
+  --model gpt-4o \
+  --output-dir outputs/property_prototype_live
+```
+
+The run writes `properties.json`, `validation.csv`, `bug_detection.csv`,
+`property_performance.csv`, `selected_properties.json`, `code_comparison.csv`,
+`counterexamples.csv`, `predictions.csv`, `metrics.csv`, and `run_summary.json`. `FP` means a buggy
+implementation was incorrectly accepted; `FN` means a canonical implementation
+was incorrectly rejected. Reference validation is only a filter and never a
+proof of property correctness.
+
+Generated strategies and checks execute in timeout-limited child processes.
+This provides crash and timeout isolation but is not an OS security sandbox;
+live LLM-generated executable properties should therefore be run inside a
+container or VM with restricted filesystem and network access.
+
+### Repeated full HumanEval experiment
+
+Run a deterministic 60/40 task split over all paired HumanEval tasks, repeat
+LLM extraction three times, resume partial raw-response caches automatically,
+and aggregate FPR/FNR and decision coverage with 95% Wilson intervals:
+
+```bash
+python code/run_property_experiment.py \
+  --model gpt-4o \
+  --repetitions 3 \
+  --output-dir outputs/property_full_experiment
+```
+
+Use `--dry-run` to write and inspect the split manifest without making API
+calls. Completed repetitions are reused; an interrupted repetition reuses each
+task response already present in its `llm_raw` directory.
+
+---
+
 ## Repository structure
 
 - `main.py` – baseline runner (Direct / Direct+Explain / Full) with **resume JSONL** logging.
