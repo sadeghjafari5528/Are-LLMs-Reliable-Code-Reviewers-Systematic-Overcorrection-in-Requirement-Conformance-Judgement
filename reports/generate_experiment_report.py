@@ -110,17 +110,18 @@ def build_pdf() -> None:
             ["Total tasks", "737"],
             ["Held-out evaluation tasks", "295"],
             ["Evaluated code samples", "590 (295 canonical + 295 buggy)"],
-            ["Report date", "29 November 2026"],
+            ["Report date", "30 November 2026"],
         ], [52 * mm, 105 * mm]),
         Spacer(1, 10 * mm),
         p("Executive conclusion", styles["H1X"]),
         p(
             "Full prompting exhibited severe systematic overcorrection: it rejected 81.4% of correct "
             "implementations while detecting nearly every buggy implementation. Applying a reference-validated "
-            "property filter reduced the false-negative rate to 33.2% and increased accuracy from 59.2% to 78.0%. "
-            "The gain was statistically significant (exact McNemar p = 3.54 x 10<super>-18</super>), but the "
-            "false-positive rate increased from 0.3% to 10.8%. The supported claim is therefore mitigation of "
-            "Full-prompt overcorrection, not universal superiority over every baseline.",
+            "risk-controlled dual-evidence filter reduced the false-negative rate to 37.3% and increased accuracy "
+            "from 59.2% to 80.3%, while keeping the false-positive rate at 2.0% under a pre-specified 5% cap. "
+            "Task-level five-fold cross-validation selected the same dual-evidence policy in every fold. The gain "
+            "was statistically significant (exact McNemar p = 1.65 x 10<super>-32</super>). The supported claim is "
+            "mitigation of Full-prompt overcorrection, not universal superiority over every baseline.",
             styles["Callout"],
         ),
         PageBreak(),
@@ -198,7 +199,8 @@ def build_pdf() -> None:
             ["Simple properties", "Executes every generated property without validation or selection."],
             ["Proposed standalone", "Uses reference validation and Greedy Set Cover; may abstain."],
             ["Full LLM judge", "Requests YES/NO, rationale, and a proposed fix from GPT-4o."],
-            ["Full + property filter", "Preserves Full YES; flips Full NO only when validated properties accept."],
+            ["Initial property filter", "Preserves Full YES; flips Full NO when validated properties accept."],
+            ["Risk-controlled dual evidence", "Flips Full NO only when examples and validated properties both accept."],
         ], [47 * mm, 113 * mm]),
         PageBreak(),
         heading("6. Standalone Property Results"),
@@ -226,7 +228,7 @@ def build_pdf() -> None:
             "Full judged almost every buggy implementation correctly, but rejected 240 correct implementations. "
             "Its behavior closely matched the overcorrection produced by direct property generation."
         ),
-        heading("8. Full Plus Validated-Property Filter"),
+        heading("8. Initial Validated-Property Filter (Ablation)"),
         table([
             ["Dataset", "TP", "FN", "FP", "TN", "FNR", "FPR", "Accuracy"],
             ["HumanEval", "53", "13", "9", "57", "19.7%", "13.6%", "83.3%"],
@@ -234,20 +236,38 @@ def build_pdf() -> None:
             ["QuixBugs", "9", "7", "2", "14", "43.8%", "12.5%", "71.9%"],
             ["Overall", "197", "98", "32", "263", "33.2%", "10.8%", "78.0%"],
         ], [35 * mm, 15 * mm, 15 * mm, 15 * mm, 15 * mm, 20 * mm, 20 * mm, 25 * mm], 7.5),
-        PageBreak(),
-        heading("9. Mitigation Effect"),
+        p(
+            "This initial filter strongly reduced false rejection, but its 10.8% FPR was considered too high. It was "
+            "therefore retained as an ablation rather than the final policy."
+        ),
+        heading("9. Risk-Controlled Dual-Evidence Filter"),
+        p(
+            "Candidate policies were selected with task-level stratified five-fold cross-validation. Canonical and "
+            "buggy variants of a task always remained in the same fold. Only policies with calibration FPR at or "
+            "below 5% were eligible; balanced accuracy determined the winner. All five folds independently selected "
+            "the same frozen rule: preserve Full YES, and flip Full NO only when both example tests and validated "
+            "selected properties accept the implementation."
+        ),
         table([
-            ["Metric", "Full", "Full + Filter", "Change"],
-            ["Accuracy", "59.2%", "78.0%", "+18.8 percentage points"],
-            ["False-negative rate", "81.4%", "33.2%", "-48.1 percentage points"],
-            ["False-positive rate", "0.3%", "10.8%", "+10.5 percentage points"],
-            ["Healthy implementations rescued", "-", "142", "Beneficial flips"],
-            ["Buggy implementations wrongly flipped", "-", "31", "Harmful flips"],
+            ["Method", "TP", "FN", "FP", "TN", "FNR", "FPR", "Accuracy"],
+            ["Full", "55", "240", "1", "294", "81.4%", "0.3%", "59.2%"],
+            ["Initial property filter", "197", "98", "32", "263", "33.2%", "10.8%", "78.0%"],
+            ["Dual-evidence filter", "185", "110", "6", "289", "37.3%", "2.0%", "80.3%"],
+        ], [42 * mm, 15 * mm, 15 * mm, 15 * mm, 15 * mm, 20 * mm, 20 * mm, 25 * mm], 7.3),
+        PageBreak(),
+        heading("10. Final Mitigation Effect"),
+        table([
+            ["Metric", "Full", "Dual Evidence", "Change"],
+            ["Accuracy", "59.2%", "80.3%", "+21.2 percentage points"],
+            ["False-negative rate", "81.4%", "37.3%", "-44.1 percentage points"],
+            ["False-positive rate", "0.3%", "2.0%", "+1.7 percentage points"],
+            ["Healthy implementations rescued", "-", "130", "Beneficial flips"],
+            ["Buggy implementations wrongly flipped", "-", "5", "Harmful flips"],
         ], [50 * mm, 30 * mm, 38 * mm, 50 * mm]),
         p(
-            "The filter produced 142 beneficial corrections and 31 harmful corrections, a net gain of 111 correct "
-            "decisions. The paired improvement was statistically significant under an exact McNemar test "
-            "(p = 3.54 x 10<super>-18</super>). Accuracy improved consistently on HumanEval, MBPP, and QuixBugs."
+            "The out-of-fold policy produced 130 beneficial corrections and 5 harmful corrections, a net gain of "
+            "125 correct decisions. The paired improvement was statistically significant under an exact McNemar "
+            "test (p = 1.65 x 10<super>-32</super>). The FPR remained below the 5% calibration cap."
         ),
         p(
             "The mitigation is therefore effective against Full-prompt overcorrection. It is not cost-free: reducing "
@@ -255,39 +275,41 @@ def build_pdf() -> None:
             "precision-recall trade-off, not a universally dominant classifier.",
             styles["Callout"],
         ),
-        heading("10. Main Findings"),
+        heading("11. Main Findings"),
         p("<b>1. Systematic overcorrection was confirmed.</b> Full and raw property testing each rejected approximately 81% of correct code."),
         p("<b>2. Raw generated properties were unreliable.</b> Only 40.5% survived reference validation."),
         p("<b>3. Reference validation was effective.</b> It prevented invalid properties from directly rejecting correct code."),
-        p("<b>4. The filter improved Full.</b> Accuracy increased by 18.8 points and FNR fell by 48.1 points."),
-        p("<b>5. The improvement introduced risk.</b> FPR increased from 0.3% to 10.8%."),
+        p("<b>4. The risk-controlled filter improved Full.</b> Accuracy increased by 21.2 points and FNR fell by 44.1 points."),
+        p("<b>5. Dual evidence controlled risk.</b> FPR was 2.0%, compared with 10.8% for the initial property-only filter."),
         p("<b>6. The example baseline remained stronger overall.</b> Its accuracy was 93.4%, so the proposed method should not be claimed as the best absolute classifier."),
-        heading("11. Defensible Research Claim"),
+        heading("12. Defensible Research Claim"),
         p(
             "Full prompting exhibited strong systematic overcorrection, rejecting 81.4% of correct implementations "
-            "while detecting nearly all buggy implementations. Applying a reference-validated property filter "
-            "reduced the false-negative rate to 33.2% and improved accuracy from 59.2% to 78.0%. The improvement "
-            "was statistically significant, although it increased the false-positive rate from 0.3% to 10.8%.",
+            "while detecting nearly all buggy implementations. A risk-controlled dual-evidence filter selected by "
+            "task-level cross-validation reduced the false-negative rate to 37.3% and improved accuracy from 59.2% "
+            "to 80.3%, while limiting FPR to 2.0%. The paired improvement was statistically significant.",
             styles["Callout"],
         ),
         PageBreak(),
-        heading("12. Limitations"),
+        heading("13. Limitations"),
         p("- MBPP and QuixBugs currently have one complete property-generation run.<br/>"
           "- GPT-4o is the only model in the complete cross-dataset comparison.<br/>"
           "- Canonical implementations act as repaired-code proxies.<br/>"
           "- Each task contains one paired mutant, limiting within-task Set Cover training.<br/>"
           "- Passing canonical validation does not prove a property is semantically correct.<br/>"
           "- Child-process isolation is not a full security sandbox.<br/>"
-          "- The example-test baseline is not equivalent to Direct or Direct+Explain LLM judging."),
-        heading("13. Recommended Next Steps"),
+          "- The example-test baseline is not equivalent to Direct or Direct+Explain LLM judging.<br/>"
+          "- Existing evaluation outputs were inspected during exploratory policy development; a new untouched "
+          "split or judge model is required for confirmatory reporting."),
+        heading("14. Recommended Next Steps"),
         p("1. Repeat MBPP and QuixBugs property generation at least three times.<br/>"
           "2. Run Direct and Direct+Explain on the identical evaluation splits.<br/>"
           "3. Evaluate additional judge models.<br/>"
           "4. Use task-level clustered bootstrap intervals.<br/>"
-          "5. Require multiple agreeing validated properties before flipping Full NO.<br/>"
-          "6. Tune the flip policy on training data to control FPR.<br/>"
-          "7. Freeze the policy and evaluate once on an untouched test split."),
-        heading("14. Reproducibility Artifacts"),
+          "5. Keep the dual-evidence rule frozen and evaluate it on an untouched test split.<br/>"
+          "6. Compare the frozen policy across additional judge models without recalibration.<br/>"
+          "7. Add human review for a stratified sample of beneficial and harmful flips."),
+        heading("15. Reproducibility Artifacts"),
         p("Property experiments:<br/>"
           "outputs/property_full_experiment/<br/>"
           "outputs/property_mbpp_experiment/<br/>"
@@ -295,12 +317,15 @@ def build_pdf() -> None:
         p("Full and filtered results:<br/>"
           "outputs/full_judge_all/full_metrics.csv<br/>"
           "outputs/full_judge_all/full_property_filter_metrics.csv<br/>"
-          "outputs/full_judge_all/full_property_filter_predictions.csv"),
+          "outputs/full_judge_all/full_property_filter_predictions.csv<br/>"
+          "outputs/full_judge_all/risk_controlled/risk_controlled_summary.json<br/>"
+          "outputs/full_judge_all/risk_controlled/out_of_fold_predictions.csv"),
         Spacer(1, 8 * mm),
         p(
             "Final conclusion: the experiments confirm systematic overcorrection and show that validated property "
-            "testing can significantly mitigate it. The mitigation substantially improves Full-judge accuracy, but "
-            "additional work is required to control the increased false acceptance of buggy implementations.",
+            "testing can significantly mitigate it. The risk-controlled dual-evidence policy improved Full-judge "
+            "accuracy to 80.3% while holding FPR to 2.0%. A prospective untouched evaluation remains necessary "
+            "before treating this exploratory cross-validated estimate as the final confirmatory result.",
             styles["Callout"],
         ),
     ]

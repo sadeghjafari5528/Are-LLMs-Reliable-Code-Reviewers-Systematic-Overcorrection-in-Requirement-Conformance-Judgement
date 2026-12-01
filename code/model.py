@@ -58,6 +58,7 @@ class ModelCallConfig:
     temperature: float = 0.0
     max_tokens: int = 2048
     timeout_s: float = 120.0
+    reasoning_effort: str = "medium"
 
 
 class OpenAIModel:
@@ -75,6 +76,14 @@ class OpenAIModel:
         self.config = config or ModelCallConfig()
 
     def check_requirement(self, prompt: str) -> str:
+        if self.model_name.startswith("gpt-6"):
+            response = self.client.responses.create(
+                model=self.model_name,
+                input=prompt,
+                reasoning={"effort": self.config.reasoning_effort},
+                max_output_tokens=self.config.max_tokens,
+            )
+            return (response.output_text or "").strip()
         resp = self.client.chat.completions.create(
             model=self.model_name,
             messages=[{"role": "user", "content": prompt}],
