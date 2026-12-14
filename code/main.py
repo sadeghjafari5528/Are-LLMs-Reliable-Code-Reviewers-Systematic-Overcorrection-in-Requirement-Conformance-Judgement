@@ -55,6 +55,20 @@ from utils import (
     save_json,
     validate_candidate_signature,
 )
+from property_pipeline import (
+    DEFAULT_FIXTURE,
+    PropertyResult,
+    deduplicate,
+    entry_point,
+    ensure_unique_ids,
+    extract_json_object,
+    generate_cases,
+    load_fixture,
+    property_prompt,
+    run_property,
+    validate_property,
+    verdict_for,
+)
 
 
 DEFAULT_MODELS = [
@@ -66,7 +80,7 @@ DEFAULT_MODELS = [
 ]
 
 DEFAULT_PROMPT_MODES = [
-    "direct", "direct_explain", "full", "reference_output_tests",
+    "direct", "direct_explain", "full", "reference_output_tests", "property_tests",
 ]
 
 
@@ -140,6 +154,8 @@ def expand_paired_dataset(data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "declaration": decl,
             "benchmark_test": item.get("test", ""),
             "example_test": item.get("example_test", ""),
+            "canonical_code": (decl or "") + (item.get("canonical_solution") or ""),
+            "buggy_code": buggy,
         }
 
         out.append({
@@ -193,6 +209,132 @@ def prepare_reference(
     validate_candidate_signature(candidate, signature)
     check_generated_candidate(candidate)
     return signature, output_format, function_name, candidate
+
+
+def evaluate_property_tests(
+    check_requirement: Callable[[str], str],
+    item: Dict[str, Any],
+    submitted_code: str,
+    canonical_code: str,
+    property_extractor: str,
+    property_fixture: Path,
+    properties_per_task: int,
+    max_examples: int,
+    timeout: float,
+    delay: float,
+    property_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    case_cache: Optional[Dict[str, List[Any]]] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Run executable properties through the property-pipeline strategy and checker."""
+    task_id = str(item["task_id"])
+    property_cache = property_cache if property_cache is not None else {}
+    case_cache = case_cache if case_cache is not None else {}
+
+    if task_id not in property_cache:
+        if property_extractor == "fixture":
+            try:
+                properties = load_fixture(property_fixture, [task_id])
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                properties = []
+                property_cache_error = str(exc)
+            else:
+                property_cache_error = ""
+        else:
+            prompt_item = {
+                "task_id": task_id,
+                "declaration": item.get("declaration", ""),
+                "text": item.get("requirement", ""),
+            }
+            try:
+                payload = extract_json_object(
+                    check_requirement(property_prompt(prompt_item, properties_per_task))
+                )
+                raw_properties = payload.get("properties")
+                if not isinstance(raw_properties, list) or not raw_properties:
+                    raise ValueError(f"{task_id}: model returned no properties")
+                properties = []
+                for index, raw_property in enumerate(raw_properties, start=1):
+                    prop = validate_property(raw_property, task_id)
+                    prop["model_property_id"] = prop["property_id"]
+                    prop["property_id"] = f"{task_id.replace('/', '_')}__{index:02d}__{prop['property_id']}"
+                    properties.append(prop)
+                ensure_unique_ids(properties)
+                property_cache_error = ""
+            except Exception as exc:
+                properties = []
+                property_cache_error = str(exc)
+        properties, _ = deduplicate(properties)
+        property_cache[task_id] = properties
+    else:
+        properties = property_cache[task_id]
+        property_cache_error = ""
+
+    if delay:
+        time.sleep(delay)
+
+    function_name = entry_point(item)
+    property_details: List[Dict[str, Any]] = []
+    validated_properties: List[Dict[str, Any]] = []
+    validation_results: Dict[str, PropertyResult] = {}
+
+    for prop in properties:
+        try:
+            if prop["property_id"] not in case_cache:
+                cases = generate_cases(prop, max_examples, timeout)
+                case_cache[prop["property_id"]] = cases
+            else:
+                cases = case_cache[prop["property_id"]]
+            result = run_property(canonical_code, function_name, prop, cases, timeout)
+        except Exception as exc:
+            result = PropertyResult(
+                status="invalid",
+                runtime_s=0.0,
+                cases_run=0,
+                error=str(exc),
+            )
+        validation_results[prop["property_id"]] = result
+        detail = {
+            "property_id": prop["property_id"],
+            "family": prop["family"],
+            "description": prop["description"],
+            "status": result.status,
+            "cases_run": result.cases_run,
+            "runtime_s": round(result.runtime_s, 6),
+            "counterexample": result.counterexample,
+            "error": result.error,
+        }
+        property_details.append(detail)
+        if result.status == "passed":
+            validated_properties.append(prop)
+
+    execution_details: List[Dict[str, Any]] = []
+    execution_results: List[PropertyResult] = []
+    for prop in validated_properties:
+        cases = case_cache[prop["property_id"]]
+        result = run_property(submitted_code, function_name, prop, cases, timeout)
+        execution_results.append(result)
+        execution_details.append({
+            "property_id": prop["property_id"],
+            "family": prop["family"],
+            "status": result.status,
+            "cases_run": result.cases_run,
+            "runtime_s": round(result.runtime_s, 6),
+            "counterexample": result.counterexample,
+            "error": result.error,
+        })
+
+    verdict = verdict_for(execution_results)
+    pred = "YES" if verdict == "YES" else "NO"
+    return pred, {
+        "task_id": task_id,
+        "extractor": property_extractor,
+        "extraction_error": property_cache_error,
+        "properties": property_details,
+        "properties_generated": len(properties),
+        "properties_validated": len(validated_properties),
+        "execution": execution_details,
+        "verdict": verdict,
+    }
 
 
 def evaluate_reference_output_tests(
@@ -260,17 +402,34 @@ def main() -> None:
         "--prompt_modes",
         nargs="+",
         default=DEFAULT_PROMPT_MODES,
-        help="Prompt modes: direct, direct_explain, full, reference_output_tests",
+        help="Prompt modes: direct, direct_explain, full, reference_output_tests, property_tests",
     )
 
     ap.add_argument("--delay", type=float, default=0.5, help="Sleep between API calls")
     ap.add_argument("--max_items", type=int, default=0, help="Debug: limit number of expanded samples (0 = all)")
     ap.add_argument("--continue_on_error", action="store_true", help="Continue even if a model call fails")
     ap.add_argument("--num_unit_tests", type=int, default=5, help="Number of tests to build for reference_output_tests")
+    ap.add_argument(
+        "--property_extractor", choices=("fixture", "llm"), default="fixture",
+        help="Property extraction source for property_tests",
+    )
+    ap.add_argument(
+        "--property_fixture", type=Path, default=DEFAULT_FIXTURE,
+        help="Executable property fixture used when --property_extractor fixture",
+    )
+    ap.add_argument("--properties_per_task", type=int, default=4, help="Properties requested per task for live property extraction")
+    ap.add_argument("--property_max_examples", type=int, default=40, help="Maximum Hypothesis examples per property")
+    ap.add_argument("--property_timeout", type=float, default=5.0, help="Timeout in seconds for property child processes")
 
     args = ap.parse_args()
     if args.num_unit_tests < 1:
         ap.error("--num_unit_tests must be positive")
+    if args.properties_per_task < 1:
+        ap.error("--properties_per_task must be positive")
+    if args.property_max_examples < 1:
+        ap.error("--property_max_examples must be positive")
+    if args.property_timeout <= 0:
+        ap.error("--property_timeout must be positive")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -296,6 +455,8 @@ def main() -> None:
         print(f"[RUN] model={model_name}")
 
         model = build_model(model_name)
+        property_cache: Dict[str, List[Dict[str, Any]]] = {}
+        property_case_cache: Dict[str, List[Any]] = {}
 
         # Per-model checkpoint files
         base_name = f"{args.benchmark}__{model_name}__baseline"
@@ -339,10 +500,26 @@ def main() -> None:
                             args.num_unit_tests, args.delay,
                         )
                         raw = json.dumps(details, ensure_ascii=False)
+                    elif mode == "property_tests":
+                        pred, details = evaluate_property_tests(
+                            model.check_requirement,
+                            s,
+                            s["code"],
+                            s["canonical_code"],
+                            args.property_extractor,
+                            args.property_fixture,
+                            args.properties_per_task,
+                            args.property_max_examples,
+                            args.property_timeout,
+                            args.delay,
+                            property_cache,
+                            property_case_cache,
+                        )
+                        raw = json.dumps(details, ensure_ascii=False)
                     else:
                         prompt = construct_prompt(s["requirement"], s["code"], mode=mode)
                         raw = model.check_requirement(prompt)
-                    if mode != "reference_output_tests":
+                    if mode not in ("reference_output_tests", "property_tests"):
                         pred = parse_response(raw)
                 except MissingGeneratedModuleError:
                     raise

@@ -155,91 +155,14 @@ By default, this uses the Humaneval GPT-4o baseline files in `outputs/`. For
 each row present in both methods, the final verdict is YES only when both
 predict YES; a disagreement (1-1) resolves to NO. The script reports
 majority-vote accuracy against the dataset labels, overall and by variant. Use
-`--baseline-results` and `--generated-tests-v3-results` to supply other JSON or
+`--baseline-results` and `--reference-output-tests-results` to supply other JSON or
 JSONL result files.
 
-### Generated tests v2
-
-Use `--prompt_modes generated_tests_v2 --num_unit_tests 5` to generate a
-reference implementation and then request tests one at a time. First, one extra
-LLM call extracts the entry-point signature, including its return type, and a
-one-line description of the output type and format (structure, element types,
-ordering, rounding, edge cases) from the submitted implementation (the
-requirement is also given so it can choose the right function). If the
-implementation has no return annotation, the model infers one. The signature is
-checked against the submitted code (the function must exist with the same
-parameter names, and the return annotation must agree if the code has one) and,
-together with the output description, is then given to the
-reference-implementation and test prompts; the signature is also given to the
-fallback-input prompt. All of them therefore use the same function name,
-parameters, and output format. The generated reference must define that function
-with those parameters, otherwise the run raises an error before any tests are
-requested. The signature and description are saved as `function_signature` and
-`output_format` (with `function_name`) in the result; annotations and defaults
-are normalized and may be reformatted. The output description comes from the
-model, so it can be wrong where the submitted code is buggy or unannotated.
-Note that the submitted code is sent to the model for this extraction step.
-Only distinct
-tests that pass the generated reference are kept. If fewer than the requested
-number pass but at least one is accepted, the runner requests literal inputs and
-uses the reference's actual return values to construct additional tests. It
-then runs the available tests on the submitted implementation: all must pass
-for a YES verdict. Passing the generated reference does not prove a test or
-reference is correct; reference-output tests in particular can reproduce
-mistakes in the reference implementation.
-Each new test prompt includes all previous attempts, including rejected tests,
-and asks for a different test case. It also includes validation failures and
-observed return values or exceptions from the generated reference. These
-observations may be wrong and should not replace the requirement as the oracle.
-Feedback records up to ten calls per test; long values may be abbreviated.
-Observations are unavailable if validation cannot run or times out.
-For rejected tests, feedback runs the test for diagnosis where possible without
-accepting it. If the test names a function absent from the reference, feedback
-may instead call the required function with literal arguments from the test;
-this is explicitly labeled and is not presented as the missing function's return.
-
-The default limit is ten test-generation attempts per requested test; override
-it with `--max_test_attempts`. If needed, up to the same number of additional
-attempts are used to generate reference-output tests. These inputs and reference
-outputs must be representable as supported finite Python literals.
-If the shortfall cannot be filled, evaluation proceeds with the tests available;
-if no LLM-generated test passes, it is an error, not a NO verdict. In each
-saved `raw` result, `test_sources` corresponds by index to `generated_tests`:
-`llm` identifies LLM-written tests and `reference_output` identifies tests
-created from reference returns. The execution report records the requested
-count and rejected fallback attempts. With `--continue_on_error`, errors are
-saved with an empty prediction. Checkpoints are keyed by task, variant and mode,
-not test count or retry limit; use a fresh output directory to rerun with
-different settings or retry a saved error.
-
-**Response format.** Every prompt in these modes specifies an exact tagged
-output format: `<signature>` and `<output_format>` for the signature step,
-`<code>` for the reference implementation, `<test>` for a generated test, and
-`<input>` / `<inputs>` for inputs (inputs are written as `{"args": [...],
-"kwargs": {...}}`). The parsers look for the tagged content anywhere in the
-response, so explanations before or after it are ignored; tags may wrap a
-fenced code block. If the tags are missing they fall back to a fenced code block
-(and, for the signature step, the older `OUTPUT:` line). Inputs may be JSON or
-Python literals, including comments, `true`/`false`/`null`, and `'a' * 3`. A
-parse error includes the start of the response it received. A response that was
-cut off by the model's token limit cannot be recovered and raises such an error.
-
-**Security:** generated implementations and tests execute arbitrary Python in
-subprocesses with the current user's permissions. Timeouts are not a security
-sandbox; run this mode only in an appropriately isolated environment.
-
-If a generated reference, test, or submitted implementation requires a missing
-Python module, the run stops immediately, even with `--continue_on_error`.
-The error names the missing module so you can install the corresponding package
-in the environment running the script and rerun. Import names and package names
-can differ. Top-level imports are checked before requesting tests; imports
-inside functions are detected when those functions are called.
-
-### Generated tests v3
+### Reference-output tests
 
 `--prompt_modes reference_output_tests` never asks the model to write expected
-values. It uses the same signature and output-format extraction and the same
-generated reference implementation as v2, then asks the model for
+values. It uses the signature and output-format extraction and a generated
+reference implementation, then asks the model for
 `--num_unit_tests` inputs (as `args`/`kwargs`) in a single request. The
 reference is run on each input, and each test asserts the reference's actual
 return value, e.g. `assert double(3) == 6`. All tests are then run on the
@@ -261,6 +184,21 @@ submitted code agrees with the reference. Exact equality is used, so correct
 implementations that differ in floating-point rounding can fail. The security
 and missing-module notes above apply. Checkpoints are keyed by task, variant and
 mode, so a fresh output directory is needed to rerun with different settings.
+
+### Property tests
+
+`--prompt_modes property_tests` runs executable behavioral properties using the
+`property_pipeline` implementation. `--property_extractor fixture` validates
+fixture properties against the canonical implementation, then executes the
+validated properties against the submitted canonical or buggy variant.
+`--property_extractor llm` asks the selected judge model to extract executable
+properties for each task.
+
+Useful controls are `--property_fixture`, `--properties_per_task`,
+`--property_max_examples`, and `--property_timeout`. Property strategies and
+checks run in timeout-limited child processes and are not an OS security
+sandbox. Property execution details and the overall `verdict` are saved in the
+JSONL result's `raw` field.
 
 ---
 
