@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import Any
 
 
-METHODS = ("direct", "generated_tests_v3")
+METHODS = ("direct", "reference_output_tests")
 VERDICTS = {"YES", "NO"}
 DEFAULT_BASELINE_RESULTS = (
     Path(__file__).resolve().parents[1]
     / "outputs/humaneval/humaneval__gpt-4o__baseline_v1.jsonl"
 )
-DEFAULT_GENERATED_TESTS_V3_RESULTS = (
+DEFAULT_REFERENCE_OUTPUT_TESTS_RESULTS = (
     Path(__file__).resolve().parents[1]
     / "outputs/humaneval/humaneval__gpt-4o__baseline.jsonl"
 )
@@ -51,7 +51,7 @@ def row_key(row: dict[str, Any], path: Path, row_number: int) -> tuple[str, str]
 
 
 def predictions_by_method(
-    baseline_path: Path, generated_tests_v3_path: Path
+    baseline_path: Path, reference_output_tests_path: Path
 ) -> tuple[
     dict[str, dict[tuple[str, str], str]],
     dict[tuple[str, str], str],
@@ -59,17 +59,17 @@ def predictions_by_method(
     results = {method: {} for method in METHODS}
     expected_verdicts: dict[tuple[str, str], str] = {}
 
-    for path in (baseline_path, generated_tests_v3_path):
+    for path in (baseline_path, reference_output_tests_path):
         for row_number, row in enumerate(read_results(path), start=1):
             mode = row.get("mode")
             if mode not in results:
                 continue
-            if mode == "generated_tests_v3" and path != generated_tests_v3_path:
+            if mode == "reference_output_tests" and path != reference_output_tests_path:
                 raise ValueError(
-                    f"{path}: generated_tests_v3 results should be supplied via "
-                    "--generated-tests-v3-results"
+                    f"{path}: reference_output_tests results should be supplied via "
+                    "--reference-output-tests-results"
                 )
-            if mode != "generated_tests_v3" and path != baseline_path:
+            if mode != "reference_output_tests" and path != baseline_path:
                 raise ValueError(
                     f"{path}: {mode!r} results should be supplied via "
                     "--baseline-results"
@@ -180,14 +180,14 @@ def main() -> None:
         help="JSON or JSONL containing direct results",
     )
     parser.add_argument(
-        "--generated-tests-v3-results",
+        "--reference-output-tests-results",
         type=Path,
-        default=DEFAULT_GENERATED_TESTS_V3_RESULTS,
-        help="JSON or JSONL containing generated_tests_v3 results",
+        default=DEFAULT_REFERENCE_OUTPUT_TESTS_RESULTS,
+        help="JSON or JSONL containing reference_output_tests results",
     )
     args = parser.parse_args()
     results, expected_verdicts = predictions_by_method(
-        args.baseline_results, args.generated_tests_v3_results
+        args.baseline_results, args.reference_output_tests_results
     )
     print_report(results, expected_verdicts)
 

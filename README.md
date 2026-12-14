@@ -144,7 +144,7 @@ Outputs:
 
 ### Agreement across prompt methods
 
-Compare the saved predictions from `direct` and `generated_tests_v3` without
+Compare the saved predictions from `direct` and `reference_output_tests` without
 making LLM calls:
 
 ```bash
@@ -237,7 +237,7 @@ inside functions are detected when those functions are called.
 
 ### Generated tests v3
 
-`--prompt_modes generated_tests_v3` never asks the model to write expected
+`--prompt_modes reference_output_tests` never asks the model to write expected
 values. It uses the same signature and output-format extraction and the same
 generated reference implementation as v2, then asks the model for
 `--num_unit_tests` inputs (as `args`/`kwargs`) in a single request. The

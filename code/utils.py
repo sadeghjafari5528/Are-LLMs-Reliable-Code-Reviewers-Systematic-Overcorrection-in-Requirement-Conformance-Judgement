@@ -2,9 +2,8 @@
 
 Shared utilities:
 - load_data: read JSON/JSONL datasets
-- construct_prompt: build prompts for {direct, direct_explain, full, generated_tests}
+- construct_prompt: build prompts for {direct, direct_explain, full}
 - parse_response: robust YES/NO extraction
-- run_generated_tests: execute model-generated tests with per-test timeouts
 - save_json: convenience writer
 
 Note: Prompt templates are kept *compatible* with the original experiments.
@@ -15,7 +14,6 @@ from __future__ import annotations
 
 import json
 import ast
-import builtins
 import keyword
 import math
 import multiprocessing as mp
@@ -26,7 +24,7 @@ from queue import Empty
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 
-PromptMode = Literal["direct", "direct_explain", "full", "generated_tests"]
+PromptMode = Literal["direct", "direct_explain", "full"]
 
 
 class MissingGeneratedModuleError(ModuleNotFoundError):
@@ -97,18 +95,6 @@ def construct_prompt(requirement: str, code: str, mode: PromptMode) -> str:
             "Step 3: Fix\n\n"
             "If your answer was NO, please fix the code so that it meets the requirement.\n"
             "Return the fixed code in a single Python code block."
-        )
-
-    if mode == "generated_tests":
-        return base + (
-            "Generate 5 to 10 focused Python tests for this requirement and implementation.\n"
-            "The tests must be executable after the implementation has been defined.\n"
-            "Use plain Python functions named test_1, test_2, and so on; each function must "
-            "raise an AssertionError when the implementation is incorrect.\n"
-            "Cover normal cases, boundary cases, and relevant invalid or empty inputs when "
-            "the requirement specifies their behavior.\n"
-            "Do not redefine or modify the implementation.\n"
-            "Return only the test functions in one Python code block, with no explanation."
         )
 
     raise ValueError(f"Unknown mode: {mode}")
@@ -262,66 +248,6 @@ def construct_candidate_prompt(requirement: str, signature: str, output_format: 
     )
 
 
-def construct_generated_tests_v2_prompt(
-    requirement: str, signature: str, output_format: str, previous_tests: List[str], attempt: int
-) -> str:
-    """Ask for one new test without exposing either implementation."""
-    for test in previous_tests:
-        if '"error":' in test:
-            if '"error": "AssertionError()"' in test:
-                continue
-            if '"error": "duplicate test"' in test:
-                continue
-            raise ValueError("previous test contains an error other than AssertionError()")
-    history = "\n\n---\n\n".join(previous_tests) or "(none)"
-    return (
-        "You are creating black-box tests for a Python function.\n\n"
-        f"Requirement:\n{requirement}\n\n"
-        f"Function signature:\n{signature}\n\n"
-        f"Output type and format:\n{output_format}\n\n"
-        f"Generation attempt: {attempt}\n"
-        f"Previously generated tests and responses:\n{history}\n\n"
-        "Generate exactly one new, distinct test function named test_case.\n"
-        "Do not repeat any previous test, including rejected tests; "
-        "choose a different test case from the list above.\n"
-        "It must contain an assert statement and call the function exactly as defined by "
-        "the signature, with matching parameters. The expected value in the assertion must "
-        "have exactly the output type and format described above.\n"
-        "Use only imports and the test function at the top level. "
-        "Cover behavior supported by the requirement.\n"
-        "The observed outputs come from an AI-generated implementation and may be incorrect; "
-        "derive expected behavior from the requirement, not just those outputs.\n"
-        "Do not inspect any implementation.\n"
-        "Respond in exactly this format, with only Python code inside the tags (no code fences, "
-        "no explanation outside the tags):\n"
-        "<test>\n"
-        "def test_case():\n"
-        "    assert ...\n"
-        "</test>"
-    )
-
-
-def construct_reference_input_prompt(
-    requirement: str, signature: str, previous_tests: List[str], previous_inputs: List[str], attempt: int
-) -> str:
-    """Request inputs, not an expected output, for a reference-output test."""
-    return (
-        "Choose a new valid input for this Python function based on its requirement.\n\n"
-        f"Requirement:\n{requirement}\n\n"
-        f"Function signature:\n{signature}\n\n"
-        f"Existing tests:\n{chr(10).join(previous_tests)}\n\n"
-        f"Previous input attempts:\n{chr(10).join(previous_inputs) or '(none)'}\n\n"
-        f"Input attempt: {attempt}\n"
-        "Choose a distinct input and do not provide an expected output. Use only literal values "
-        "(numbers, strings, lists, tuples, dicts, booleans, None) and no comments.\n"
-        "Respond in exactly this format and write nothing outside the tags; \"args\" is a list "
-        "of positional arguments and \"kwargs\" a dictionary of keyword arguments, matching the signature:\n"
-        "<input>\n"
-        '{"args": [first_argument, second_argument], "kwargs": {}}\n'
-        "</input>"
-    )
-
-
 def _load_literal(response: str) -> Any:
     match = re.fullmatch(r"\s*```(?:json|python|py)?\s*(.*?)\s*```\s*", response, flags=re.IGNORECASE | re.DOTALL)
     text = match.group(1) if match else response
@@ -401,11 +327,6 @@ def _load_answer_literal(response: str, tag: str) -> Any:
         raise ValueError(f"{exc}; expected the answer inside <{tag}> tags, response was: {_excerpt(response)}") from exc
 
 
-def parse_reference_input(response: str) -> Tuple[List[Any], Dict[str, Any]]:
-    """Parse literal positional and keyword arguments proposed by the model."""
-    return _validate_reference_input(_load_answer_literal(response, "input"))
-
-
 def parse_reference_inputs(response: str, count: int) -> List[Tuple[List[Any], Dict[str, Any]]]:
     """Parse exactly `count` literal inputs from the model response."""
     data = _load_answer_literal(response, "inputs")
@@ -447,24 +368,6 @@ def extract_answer(response_text: str, tag: str, prefer_last: bool = True) -> st
 def extract_candidate_code(response_text: str) -> str:
     """Extract the reference implementation from <code> tags, falling back to the first code block."""
     return extract_answer(response_text, "code", prefer_last=False)
-
-
-def extract_test(response_text: str) -> str:
-    """Extract one generated test from <test> tags, falling back to the generated-tests extractor."""
-    tagged = extract_tagged(response_text, "test")
-    return tagged if tagged is not None else extract_generated_tests(response_text)
-
-
-def extract_generated_tests(response_text: str) -> str:
-    """Extract test code from a model response."""
-    if not response_text:
-        return ""
-    blocks = re.findall(r"```(?:python|py)?\s*(.*?)```", response_text, flags=re.IGNORECASE | re.DOTALL)
-    if blocks:
-        return blocks[-1].strip()
-    if re.search(r"^\s*def\s+test_[A-Za-z0-9_]\w*\s*\(", response_text, flags=re.MULTILINE):
-        return response_text.strip()
-    return ""
 
 
 def extract_code_block(response_text: str) -> str:
@@ -535,52 +438,6 @@ def _worker_run_generated_test(
     queue.put(result)
 
 
-def run_generated_tests(code: str, tests: str, timeout_s: float = 3.0) -> Dict[str, Any]:
-    """Run each generated test in a fresh process and return an execution report."""
-    if not tests:
-        return {"total": 0, "passed": 0, "failed": 0, "errors": ["no test code extracted"]}
-
-    try:
-        namespace: Dict[str, Any] = {}
-        exec(tests, namespace, namespace)
-        test_names = sorted(
-            name for name, value in namespace.items()
-            if name.startswith("test_") and callable(value)
-        )
-    except Exception as exc:
-        return {"total": 0, "passed": 0, "failed": 0, "errors": [f"test definition error: {exc!r}"]}
-
-    report: Dict[str, Any] = {"total": len(test_names), "passed": 0, "failed": 0, "errors": []}
-    for test_name in test_names:
-        queue: mp.Queue = mp.Queue()
-        process = mp.Process(target=_worker_run_generated_test, args=(code, tests, test_name, queue))
-        process.start()
-        process.join(timeout=timeout_s)
-        if process.is_alive():
-            process.terminate()
-            process.join()
-            report["failed"] += 1
-            report["errors"].append(f"{test_name}: timeout>{timeout_s}s")
-            continue
-        if queue.empty():
-            report["failed"] += 1
-            report["errors"].append(f"{test_name}: no result")
-            continue
-        result = queue.get()
-        if result.get("status") == "passed":
-            report["passed"] += 1
-        else:
-            report["failed"] += 1
-            report["errors"].append(f"{test_name}: {result.get('error', '')}")
-    return report
-
-
-def _generated_test_names(tests: str) -> List[str]:
-    """Find test functions without executing model-generated definitions."""
-    matches = re.findall(r"^\s*def\s+(test_[A-Za-z0-9_]\w*)\s*\(", tests, flags=re.MULTILINE)
-    return sorted(set(matches))
-
-
 def _run_generated_test_case(
     code: str, tests: str, test_name: str, timeout_s: float, function_name: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -612,132 +469,6 @@ def check_generated_candidate(candidate_code: str, timeout_s: float = 3.0) -> No
     result = _run_generated_test_case(candidate_code, "def test_load():\n    pass", "test_load", timeout_s)
     if result["status"] != "passed":
         raise RuntimeError(f"Unable to load generated reference: {result.get('error', result['status'])}")
-
-
-def _observe_invalid_test(
-    candidate_code: str, tests: str, test: ast.FunctionDef, function_name: str, timeout_s: float
-) -> Dict[str, Any]:
-    """Collect diagnostic outputs without accepting or changing a rejected test."""
-    try:
-        candidate_tree = ast.parse(candidate_code)
-    except SyntaxError:
-        return {"observation_note": "Reference implementation has invalid syntax; it could not be run."}
-    defined_names = {
-        node.name for node in candidate_tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    calls = [
-        node for node in ast.walk(test)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    ]
-    called_names = [node.func.id for node in calls if isinstance(node.func, ast.Name)]
-    observed_name = next(
-        (name for name in [function_name, *called_names] if name in defined_names and name in called_names),
-        None,
-    )
-    if observed_name is not None:
-        result = _run_generated_test_case(candidate_code, tests, test.name, timeout_s, observed_name)
-        note = f"Ran the rejected test for feedback only, observing reference function {observed_name!r}."
-    else:
-        missing_names = {
-            name for name in called_names if name not in defined_names and not hasattr(builtins, name)
-        }
-        if function_name not in defined_names or len(missing_names) != 1:
-            return {"observation_note": "No matching reference function call could be observed."}
-        missing_name = next(iter(missing_names))
-        statements = []
-        for call in calls:
-            if not isinstance(call.func, ast.Name) or call.func.id != missing_name:
-                continue
-            try:
-                args = [ast.literal_eval(arg) for arg in call.args]
-                kwargs = {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords}
-            except (ValueError, SyntaxError):
-                continue
-            if None in kwargs or not _literal_reference_value([args, kwargs]):
-                continue
-            statements.append(
-                f"    try:\n        {function_name}(*{args!r}, **{kwargs!r})\n"
-                "    except ModuleNotFoundError:\n        raise\n    except Exception:\n        pass"
-            )
-            if len(statements) == 10:
-                break
-        if not statements:
-            return {"observation_note": f"Function {missing_name!r} is not defined and its inputs could not be extracted as literals."}
-        probe = "def test_feedback():\n" + "\n".join(statements)
-        result = _run_generated_test_case(candidate_code, probe, "test_feedback", timeout_s, function_name)
-        note = (
-            f"Function {missing_name!r} is not defined in the reference. For feedback only, "
-            f"called {function_name!r} with the test's literal arguments; these are not returns from {missing_name!r}."
-        )
-    details: Dict[str, Any] = {"observation_note": note}
-    if "observations" in result:
-        details["observations"] = result["observations"]
-        details["observations_truncated"] = result["observations_truncated"]
-    if result["status"] != "passed":
-        details["observation_error"] = result.get("error", result["status"])
-    return details
-
-
-def validate_generated_test(
-    candidate_code: str, tests: str, function_name: str, timeout_s: float = 3.0
-) -> Dict[str, Any]:
-    """Check that one test is meaningful and passes the generated implementation."""
-    try:
-        tree = ast.parse(tests)
-    except SyntaxError as exc:
-        return {
-            "status": "invalid", "error": f"test syntax error: {exc}",
-            "observation_note": "The test has invalid syntax and could not be run.",
-        }
-
-    definitions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
-    if (
-        len(definitions) != 1
-        or not definitions[0].name.startswith("test_")
-        or any(not isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef)) for node in tree.body)
-    ):
-        test_definitions = [node for node in definitions if node.name.startswith("test_")]
-        details: Dict[str, Any] = {"observation_note": "Could not identify a single test function to run."}
-        if len(test_definitions) == 1:
-            isolated = ast.Module(
-                body=[node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))]
-                + test_definitions,
-                type_ignores=[],
-            )
-            details = _observe_invalid_test(
-                candidate_code, ast.unparse(isolated), test_definitions[0], function_name, timeout_s
-            )
-            details["observation_note"] = (
-                "Only the test function and imports were used for feedback; "
-                "other top-level code was excluded. " + details["observation_note"]
-            )
-        return {"status": "invalid", "error": "expected one test function and optional imports", **details}
-    test = definitions[0]
-    nodes = list(ast.walk(test))
-    has_assert = any(isinstance(node, ast.Assert) for node in nodes)
-    has_target_call = any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == function_name
-        for node in nodes
-    )
-    if not has_assert or not has_target_call:
-        error = "test must contain an assertion" if not has_assert else f"test must call the target function {function_name!r}"
-        return {
-            "status": "invalid", "error": error,
-            **_observe_invalid_test(candidate_code, tests, test, function_name, timeout_s),
-        }
-
-    test_name = test.name
-    result = _run_generated_test_case(candidate_code, tests, test_name, timeout_s, function_name)
-    if result["status"] != "passed":
-        return result
-    test.name = "test_case"
-    return {
-        "status": "passed",
-        "test_name": test_name,
-        "fingerprint": ast.dump(tree, include_attributes=False),
-        "observations": result["observations"],
-        "observations_truncated": result["observations_truncated"],
-    }
 
 
 def _literal_reference_value(value: Any) -> bool:
@@ -826,41 +557,6 @@ def run_validated_tests(
         else:
             report["failed"] += 1
             report["failures"].append({"test": test_name, "error": result.get("error", "")})
-    return report
-
-
-def run_generated_tests_v2(
-    candidate_code: str, submitted_code: str, tests: str, timeout_s: float = 3.0
-) -> Dict[str, Any]:
-    """Validate tests against a candidate, discard unusable tests, then test submitted code."""
-    test_names = _generated_test_names(tests)
-    report: Dict[str, Any] = {
-        "generated": len(test_names),
-        "eligible": 0,
-        "passed": 0,
-        "failed": 0,
-        "excluded": [],
-    }
-    if not candidate_code or not test_names:
-        report["excluded"].append("missing candidate implementation or test functions")
-        return report
-
-    eligible_tests: List[str] = []
-    for test_name in test_names:
-        result = _run_generated_test_case(candidate_code, tests, test_name, timeout_s)
-        if result.get("status") == "passed":
-            eligible_tests.append(test_name)
-        else:
-            report["excluded"].append({"test": test_name, "error": result.get("error", "")})
-
-    report["eligible"] = len(eligible_tests)
-    for test_name in eligible_tests:
-        result = _run_generated_test_case(submitted_code, tests, test_name, timeout_s)
-        if result.get("status") == "passed":
-            report["passed"] += 1
-        else:
-            report["failed"] += 1
-            report.setdefault("failures", []).append({"test": test_name, "error": result.get("error", "")})
     return report
 
 

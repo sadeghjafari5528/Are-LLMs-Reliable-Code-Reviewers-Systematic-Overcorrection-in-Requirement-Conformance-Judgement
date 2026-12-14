@@ -41,26 +41,19 @@ from utils import (
     MissingGeneratedModuleError,
     check_generated_candidate,
     construct_candidate_prompt,
-    construct_generated_tests_v2_prompt,
     construct_prompt,
-    construct_reference_input_prompt,
     construct_reference_inputs_prompt,
     construct_signature_prompt,
     extract_candidate_code,
-    extract_generated_tests,
-    extract_test,
     function_name_from_signature,
     generate_reference_output_test,
     load_data,
     parse_function_signature,
     parse_response,
-    parse_reference_input,
     parse_reference_inputs,
-    run_generated_tests,
     run_validated_tests,
     save_json,
     validate_candidate_signature,
-    validate_generated_test,
 )
 
 
@@ -73,7 +66,7 @@ DEFAULT_MODELS = [
 ]
 
 DEFAULT_PROMPT_MODES = [
-    "direct", "direct_explain", "full", "generated_tests", "generated_tests_v2", "generated_tests_v3",
+    "direct", "direct_explain", "full", "reference_output_tests",
 ]
 
 
@@ -202,145 +195,7 @@ def prepare_reference(
     return signature, output_format, function_name, candidate
 
 
-def build_reference_output_test(
-    candidate: str, function_name: str, input_args: List[Any], input_kwargs: Dict[str, Any],
-    test_number: int, fingerprints: Set[str],
-) -> Dict[str, Any]:
-    """Run the reference on an input and build a test asserting its actual return value."""
-    generated = generate_reference_output_test(candidate, function_name, input_args, input_kwargs, test_number)
-    if generated["status"] != "passed":
-        return {"status": "rejected", "error": generated["error"]}
-    result = validate_generated_test(candidate, generated["test"], function_name)
-    if result["status"] != "passed":
-        error = f"reference-output test did not pass validation: {result.get('error', result['status'])}"
-        return {"status": "rejected", "error": error}
-    if result["fingerprint"] in fingerprints:
-        return {"status": "rejected", "error": "duplicate test"}
-    fingerprints.add(result["fingerprint"])
-    return {
-        "status": "accepted", "test": generated["test"], "test_name": generated["test_name"],
-        "output": generated["output"],
-    }
-
-
-def evaluate_generated_tests_v2(
-    check_requirement: Callable[[str], str],
-    requirement: str,
-    submitted_code: str,
-    num_tests: int,
-    max_attempts: int,
-    delay: float,
-) -> Tuple[str, Dict[str, Any]]:
-    """Generate a reference and collect passing tests before evaluating submitted code."""
-    if num_tests < 1 or max_attempts < 1:
-        raise ValueError("number of tests and maximum attempts must be positive")
-    signature, output_format, function_name, candidate = prepare_reference(
-        check_requirement, requirement, submitted_code, delay
-    )
-
-    accepted: List[Tuple[str, str]] = []
-    previous_tests: List[str] = []
-    fingerprints: Set[str] = set()
-    rejected: List[Dict[str, Any]] = []
-    for attempt in range(1, max_attempts + 1):
-        if delay:
-            time.sleep(delay)
-        prompt = construct_generated_tests_v2_prompt(
-            requirement, signature, output_format, previous_tests, attempt
-        )
-        response = check_requirement(prompt)
-        tests = extract_test(response)
-        result = validate_generated_test(candidate, tests, function_name)
-        feedback = {
-            "status": result["status"],
-            "observations": result.get(
-                "observations", "unavailable: test was not run or execution did not complete"
-            ),
-        }
-        if result.get("observations_truncated"):
-            feedback["observations_truncated"] = True
-        if "observation_note" in result:
-            feedback["observation_note"] = result["observation_note"]
-        if "observation_error" in result:
-            feedback["observation_error"] = result["observation_error"]
-        if result["status"] != "passed":
-            feedback["error"] = result.get("error", result["status"])
-            rejected.append({"attempt": attempt, **feedback})
-        elif result["fingerprint"] in fingerprints:
-            feedback["status"] = "duplicate"
-            feedback["error"] = "duplicate test"
-            rejected.append({"attempt": attempt, **feedback})
-        else:
-            fingerprints.add(result["fingerprint"])
-            accepted.append((tests, result["test_name"]))
-        previous_tests.append(
-            f"{tests or response}\nValidation feedback:\n{json.dumps(feedback, ensure_ascii=False, indent=2)}"
-        )
-        if len(accepted) == num_tests:
-            break
-
-    # if not accepted:
-    #     last_error = rejected[-1]["error"] if rejected else "none"
-    #     raise RuntimeError(
-    #         f"generated {len(accepted)} of {num_tests} valid tests after {max_attempts} attempts; "
-    #         f"last rejection: {last_error}"
-    #     )
-
-    test_sources = ["llm"] * len(accepted)
-    reference_excluded: List[Dict[str, Any]] = []
-    previous_inputs: List[str] = []
-    seen_inputs: Set[str] = set()
-    reference_attempts = 0
-    while len(accepted) < num_tests and reference_attempts < max_attempts:
-        reference_attempts += 1
-        if delay:
-            time.sleep(delay)
-        input_prompt = construct_reference_input_prompt(
-            requirement, signature, [test for test, _ in accepted], previous_inputs, reference_attempts
-        )
-        input_response = check_requirement(input_prompt)
-        try:
-            input_args, input_kwargs = parse_reference_input(input_response)
-        except ValueError as exc:
-            error = f"invalid input: {exc}"
-        else:
-            input_key = repr((input_args, sorted(input_kwargs.items())))
-            if input_key in seen_inputs:
-                error = "duplicate input"
-            else:
-                seen_inputs.add(input_key)
-                built = build_reference_output_test(
-                    candidate, function_name, input_args, input_kwargs, len(accepted) + 1, fingerprints
-                )
-                if built["status"] != "accepted":
-                    error = built["error"]
-                else:
-                    accepted.append((built["test"], built["test_name"]))
-                    test_sources.append("reference_output")
-                    previous_inputs.append(f"{input_response}\nAccepted")
-                    continue
-        reference_excluded.append({"attempt": reference_attempts, "input": input_response, "error": error})
-        previous_inputs.append(f"{input_response}\nRejected: {error}")
-
-    report = run_validated_tests(submitted_code, accepted)
-    report["generated"] = attempt
-    report["excluded"] = rejected
-    report["requested_tests"] = num_tests
-    report["reference_output_attempts"] = reference_attempts
-    report["reference_output_excluded"] = reference_excluded
-    pred = "YES" if report["failed"] == 0 else "NO"
-    return pred, {
-        "function_signature": signature,
-        "output_format": output_format,
-        "function_name": function_name,
-        "candidate_implementation": candidate,
-        "generated_tests": [test for test, _ in accepted],
-        "test_sources": test_sources,
-        "execution": report,
-    }
-
-
-def evaluate_generated_tests_v3(
+def evaluate_reference_output_tests(
     check_requirement: Callable[[str], str],
     requirement: str,
     submitted_code: str,
@@ -405,18 +260,17 @@ def main() -> None:
         "--prompt_modes",
         nargs="+",
         default=DEFAULT_PROMPT_MODES,
-        help="Prompt modes: direct, direct_explain, full, generated_tests, generated_tests_v2, generated_tests_v3",
+        help="Prompt modes: direct, direct_explain, full, reference_output_tests",
     )
 
     ap.add_argument("--delay", type=float, default=0.5, help="Sleep between API calls")
     ap.add_argument("--max_items", type=int, default=0, help="Debug: limit number of expanded samples (0 = all)")
     ap.add_argument("--continue_on_error", action="store_true", help="Continue even if a model call fails")
-    ap.add_argument("--num_unit_tests", type=int, default=5, help="Number of tests to build for generated_tests_v2 and generated_tests_v3")
-    ap.add_argument("--max_test_attempts", type=int, default=10, help="Maximum test-generation calls for generated_tests_v2 (0 = 10 times the requested count)")
+    ap.add_argument("--num_unit_tests", type=int, default=5, help="Number of tests to build for reference_output_tests")
 
     args = ap.parse_args()
-    if args.num_unit_tests < 1 or args.max_test_attempts < 0:
-        ap.error("--num_unit_tests must be positive and --max_test_attempts must be non-negative")
+    if args.num_unit_tests < 1:
+        ap.error("--num_unit_tests must be positive")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -479,15 +333,8 @@ def main() -> None:
                 raw = ""
                 pred = ""
                 try:
-                    if mode == "generated_tests_v2":
-                        pred, details = evaluate_generated_tests_v2(
-                            model.check_requirement, s["requirement"], s["code"],
-                            args.num_unit_tests, args.max_test_attempts,
-                            args.delay,
-                        )
-                        raw = json.dumps(details, ensure_ascii=False)
-                    elif mode == "generated_tests_v3":
-                        pred, details = evaluate_generated_tests_v3(
+                    if mode == "reference_output_tests":
+                        pred, details = evaluate_reference_output_tests(
                             model.check_requirement, s["requirement"], s["code"],
                             args.num_unit_tests, args.delay,
                         )
@@ -495,15 +342,7 @@ def main() -> None:
                     else:
                         prompt = construct_prompt(s["requirement"], s["code"], mode=mode)
                         raw = model.check_requirement(prompt)
-                    if mode == "generated_tests":
-                        tests = extract_generated_tests(raw)
-                        report = run_generated_tests(s["code"], tests)
-                        pred = "YES" if report["total"] > 0 and report["failed"] == 0 else "NO"
-                        raw = json.dumps(
-                            {"generated_tests": raw, "extracted_tests": tests, "execution": report},
-                            ensure_ascii=False,
-                        )
-                    elif mode not in ("generated_tests_v2", "generated_tests_v3"):
+                    if mode != "reference_output_tests":
                         pred = parse_response(raw)
                 except MissingGeneratedModuleError:
                     raise
