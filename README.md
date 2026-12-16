@@ -120,11 +120,84 @@ The runners expect a **paired** dataset where each task has:
 - `buggy_solution` (bug-injected implementation)
 - optional `test` and `example_test` fields (used by `full_mitigation_framework.py`)
 
-All scripts accept `--dataset` as `.json` or `.jsonl`.
+Datasets can be `.json` or `.jsonl`.
 
 ---
 
 ## Baseline experiments (no filter)
+
+### Repeated experiments across datasets and models
+
+Edit [`code/repeated_experiments_config.json`](code/repeated_experiments_config.json)
+to choose datasets, models, methods, repetitions, output directory, and other
+settings. Paths can be absolute or relative to the repository root. The supplied
+configuration selects three datasets, five models, and all five methods
+(`direct`, `direct_explain`, `full`, `reference_output_tests`, and
+`property_tests`) with five repetitions each.
+
+```bash
+python code/run_repeated_experiments.py
+```
+
+The runner always loads this file and takes no command-line arguments. Set
+`max_items` to `2` for a small smoke test, or `0` to use all samples. Each item
+is a canonical or buggy sample, so an odd limit does not include complete pairs.
+
+Each repetition has its own append-only prediction checkpoint, including raw
+responses. Run the same command again after interruption: completed predictions
+and repetitions are reused. The manifest checks dataset contents, experiment
+settings, and runner source files; use a new output directory when changing
+them. API errors stop the run so that a later invocation can retry; invalid
+model responses are saved as invalid decisions. Do not run two processes against
+the same output directory.
+
+`per_run_metrics.csv` contains the per-repetition confusion counts, accuracy,
+FPR, FNR, and decision coverage. `aggregate_metrics.csv` and `table.md` report
+the mean and **sample variance** across completed repetitions. Accuracy and
+error rates use decided predictions only; coverage includes all samples.
+Inconclusive property verdicts are counted as invalid even though the baseline
+runner stores their `pred` as NO. Undefined rates are blank/`N/A`, with the
+number of defined repetitions in the aggregate CSV. A single defined value has
+no sample variance. Tables are updated after each completed repetition.
+
+To inspect progress without waiting for a repetition to finish, run:
+
+```bash
+python code/analyse_results.py
+python code/analyse_results.py --output-dir outputs/repeated_experiments --save-dir reports/progress
+```
+
+The analysis reads the experiment manifest and newline-terminated checkpoint
+records without modifying them. It reports per-method progress and metrics for
+each started repetition, plus summaries for every configured dataset, model,
+and method (including those not yet started). Summary means and sample variances
+include partial repetitions and give each started repetition equal weight; they
+are provisional and may compare different subsets of samples. Undefined rates
+are `N/A`, and inconclusive property verdicts count as invalid, as in the runner.
+CSVs are saved by default to `outputs/repeated_experiments/analysis/` (or
+`analysis/` inside a custom `--output-dir`); use `--save-dir` to choose another
+directory. Each `dataset_<name>.csv` has one row per method and grouped
+columns per model. The first header row names models and the second identifies
+the progress counts and metric statistics; undefined values are blank.
+`analysis_per_run.csv` and `analysis_summary.csv` retain the detailed results.
+These files do not overwrite the runner's results. A snapshot of each
+checkpoint is read separately, so a running experiment can advance during
+analysis.
+
+The analysis checks dataset hashes and checkpoint identities against the
+manifest. It warns and ignores an unterminated last record or checkpoints outside
+the manifest's expected locations; inspect those warnings before interpreting
+results. The manifest may not reflect configuration changes made after a run
+started, so avoid mixing experiment configurations in the same output directory.
+
+The default property extractor is `llm` because the small HumanEval fixture
+does not cover all datasets; set `property_extractor` to `fixture` and
+`property_fixture` to a suitable fixture path in the configuration. Resuming a partially
+completed property run regenerates any in-memory property cache. Model wrappers
+currently use temperature zero; repeated runs may still vary, but variation is
+not guaranteed. This experiment makes potentially many paid API calls and
+sends dataset code to the selected providers. Generated code and properties
+execute without an OS security sandbox; use a restricted container or VM.
 
 Run multiple models and prompt modes, with automatic resume:
 
@@ -177,6 +250,10 @@ error naming the problem (for example, the reference raising on an input),
 which with `--continue_on_error` is saved with an empty prediction. Saved
 results include `inputs`, `generated_tests`, `reference_outputs`, and
 `test_sources` (always `reference_output`) next to the execution report.
+In `inputs`, tuples, sets, bytes, and dictionaries with non-string keys are
+recorded as Python literal strings so they can be stored in JSON. The
+`input_literals` field preserves each complete input as a Python literal;
+the original values, not these strings, are used to execute tests.
 
 Because expected values come from the reference, a mistake in the reference
 implementation becomes a wrong expectation, and the tests only check that the
@@ -198,7 +275,10 @@ Useful controls are `--property_fixture`, `--properties_per_task`,
 `--property_max_examples`, and `--property_timeout`. Property strategies and
 checks run in timeout-limited child processes and are not an OS security
 sandbox. Property execution details and the overall `verdict` are saved in the
-JSONL result's `raw` field.
+JSONL result's `raw` field. Counterexamples use JSON-safe representations:
+dictionary keys become strings, sets and tuples become lists, and dictionaries
+whose keys would collide when converted to strings are saved as Python
+representations instead. These conversions affect logging, not test execution.
 
 ---
 

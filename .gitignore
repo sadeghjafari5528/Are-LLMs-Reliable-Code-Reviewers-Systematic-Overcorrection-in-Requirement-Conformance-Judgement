@@ -26,6 +26,7 @@ logs/
 # Large experiment artifacts
 *.json
 !dataset/humaneval/prototype_properties.json
+!code/repeated_experiments_config.json
 *.jsonl
 *.csv
 *.pkl

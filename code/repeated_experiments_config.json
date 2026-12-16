@@ -1,0 +1,30 @@
+{
+  "datasets": {
+    "humaneval": "dataset/humaneval/humaneval.jsonl",
+    "mbpp": "dataset/mbpp/mbpp.jsonl",
+    "quixbugs": "dataset/quixbugs/quixbugs.jsonl"
+  },
+  "models": [
+    "gpt-4o",
+    "claude-haiku-4-5",
+    "meta-llama/llama-3.1-8b-instruct",
+    "mistralai/mistral-small-3.2-24b-instruct"
+  ],
+  "methods": [
+    "direct",
+    "direct_explain",
+    "full",
+    "reference_output_tests",
+    "property_tests"
+  ],
+  "repetitions": 5,
+  "output_dir": "outputs/repeated_experiments",
+  "delay": 0.0,
+  "max_items": 0,
+  "num_unit_tests": 5,
+  "property_extractor": "llm",
+  "property_fixture": "dataset/humaneval/prototype_properties.json",
+  "properties_per_task": 4,
+  "property_max_examples": 40,
+  "property_timeout": 5.0
+}

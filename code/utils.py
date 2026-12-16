@@ -31,6 +31,10 @@ class MissingGeneratedModuleError(ModuleNotFoundError):
     """A module needed to execute generated or evaluated code is unavailable."""
 
 
+class InvalidModelResponseError(ValueError):
+    """The model response cannot be used to build reference-output tests."""
+
+
 def _raise_missing_module(result: Dict[str, Any]) -> None:
     if result.get("status") == "missing_module":
         name = result.get("module")
@@ -160,7 +164,7 @@ def parse_function_signature(response: str, submitted_code: str) -> Tuple[str, s
     if output_format is None:
         output_match = re.search(r"(?im)^[ \t]*OUTPUT[ \t]*:[ \t]*(\S.*?)[ \t]*$", response)
         if output_match is None:
-            raise ValueError(
+            raise InvalidModelResponseError(
                 "model did not describe the output type and format in <output_format> tags; "
                 f"response was: {_excerpt(response)}"
             )
@@ -168,35 +172,35 @@ def parse_function_signature(response: str, submitted_code: str) -> Tuple[str, s
         remainder = response.replace(output_match.group(0), "")
     output_format = " ".join(output_format.split())
     if not output_format:
-        raise ValueError("model returned an empty output type and format")
+        raise InvalidModelResponseError("model returned an empty output type and format")
     signature_text = extract_answer(remainder, "signature", prefer_last=False)
     node = _first_function(signature_text)
     if node is None:
-        raise ValueError(
+        raise InvalidModelResponseError(
             f"model did not return a valid function signature in <signature> tags; response was: {_excerpt(response)}"
         )
     if node.returns is None:
-        raise ValueError("model did not specify the return type in the signature")
+        raise InvalidModelResponseError("model did not specify the return type in the signature")
     signature = f"def {node.name}({ast.unparse(node.args)}) -> {ast.unparse(node.returns)}:"
 
     try:
         tree = ast.parse(submitted_code)
     except SyntaxError:
         if not re.search(rf"\bdef\s+{re.escape(node.name)}\s*\(", submitted_code):
-            raise ValueError(f"extracted function {node.name!r} is not defined in the submitted code")
+            raise InvalidModelResponseError(f"extracted function {node.name!r} is not defined in the submitted code")
         return signature, output_format
     definitions = [
         item for item in ast.walk(tree)
         if isinstance(item, ast.FunctionDef) and item.name == node.name
     ]
     if not definitions:
-        raise ValueError(f"extracted function {node.name!r} is not defined in the submitted code")
+        raise InvalidModelResponseError(f"extracted function {node.name!r} is not defined in the submitted code")
     if not any(
         _parameter_names(item.args) == _parameter_names(node.args)
         and (item.returns is None or ast.unparse(item.returns) == ast.unparse(node.returns))
         for item in definitions
     ):
-        raise ValueError(f"extracted signature for {node.name!r} does not match the submitted code")
+        raise InvalidModelResponseError(f"extracted signature for {node.name!r} does not match the submitted code")
     return signature, output_format
 
 

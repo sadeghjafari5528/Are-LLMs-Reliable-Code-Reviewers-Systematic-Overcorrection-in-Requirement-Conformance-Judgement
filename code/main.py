@@ -38,6 +38,7 @@ from tqdm import tqdm
 
 from model import AnthropicModel, GoogleModel, OpenAIModel, OpenRouterModel
 from utils import (
+    InvalidModelResponseError,
     MissingGeneratedModuleError,
     check_generated_candidate,
     construct_candidate_prompt,
@@ -63,6 +64,7 @@ from property_pipeline import (
     ensure_unique_ids,
     extract_json_object,
     generate_cases,
+    json_safe,
     load_fixture,
     property_prompt,
     run_property,
@@ -205,9 +207,15 @@ def prepare_reference(
     candidate_raw = check_requirement(construct_candidate_prompt(requirement, signature, output_format))
     candidate = extract_candidate_code(candidate_raw)
     if not candidate:
-        raise ValueError("model returned an empty candidate implementation")
-    validate_candidate_signature(candidate, signature)
-    check_generated_candidate(candidate)
+        raise InvalidModelResponseError("model returned an empty candidate implementation")
+    try:
+        validate_candidate_signature(candidate, signature)
+    except ValueError as exc:
+        raise InvalidModelResponseError(f"model returned an invalid candidate implementation: {exc}") from exc
+    try:
+        check_generated_candidate(candidate)
+    except (MissingGeneratedModuleError, RuntimeError) as exc:
+        raise InvalidModelResponseError(f"model candidate could not be loaded: {exc}") from exc
     return signature, output_format, function_name, candidate
 
 
@@ -300,7 +308,7 @@ def evaluate_property_tests(
             "status": result.status,
             "cases_run": result.cases_run,
             "runtime_s": round(result.runtime_s, 6),
-            "counterexample": result.counterexample,
+            "counterexample": json_safe(result.counterexample),
             "error": result.error,
         }
         property_details.append(detail)
@@ -319,7 +327,7 @@ def evaluate_property_tests(
             "status": result.status,
             "cases_run": result.cases_run,
             "runtime_s": round(result.runtime_s, 6),
-            "counterexample": result.counterexample,
+            "counterexample": json_safe(result.counterexample),
             "error": result.error,
         })
 
@@ -337,6 +345,19 @@ def evaluate_property_tests(
     }
 
 
+def reference_input_for_json(value: Any) -> Any:
+    """Keep JSON-native input values intact and represent other literals as Python."""
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            return repr(value)
+        return {key: reference_input_for_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [reference_input_for_json(item) for item in value]
+    if isinstance(value, (tuple, set, bytes)):
+        return repr(value)
+    return value
+
+
 def evaluate_reference_output_tests(
     check_requirement: Callable[[str], str],
     requirement: str,
@@ -351,35 +372,58 @@ def evaluate_reference_output_tests(
     """
     if num_tests < 1:
         raise ValueError("number of tests must be positive")
-    signature, output_format, function_name, candidate = prepare_reference(
-        check_requirement, requirement, submitted_code, delay
-    )
+
+    def failed_sample(stage: str, error: Any) -> Tuple[str, Dict[str, Any]]:
+        return "NO", {"verdict": "NO", "failure_stage": stage, "failure": str(error)}
+
+    try:
+        signature, output_format, function_name, candidate = prepare_reference(
+            check_requirement, requirement, submitted_code, delay
+        )
+    except InvalidModelResponseError as exc:
+        return failed_sample("reference_generation", exc)
     if delay:
         time.sleep(delay)
-    inputs = parse_reference_inputs(
-        check_requirement(construct_reference_inputs_prompt(requirement, signature, num_tests)), num_tests
+    inputs_response = check_requirement(
+        construct_reference_inputs_prompt(requirement, signature, num_tests)
     )
+    try:
+        inputs = parse_reference_inputs(inputs_response, num_tests)
+    except ValueError as exc:
+        return failed_sample("input_generation", exc)
 
     tests: List[Tuple[str, str]] = []
     outputs: List[str] = []
     for number, (input_args, input_kwargs) in enumerate(inputs, start=1):
-        generated = generate_reference_output_test(candidate, function_name, input_args, input_kwargs, number)
+        try:
+            generated = generate_reference_output_test(
+                candidate, function_name, input_args, input_kwargs, number
+            )
+        except MissingGeneratedModuleError as exc:
+            return failed_sample("reference_execution", exc)
         if generated["status"] != "passed":
-            raise RuntimeError(
-                f"reference implementation failed on input {number} "
-                f"(args={input_args!r}, kwargs={input_kwargs!r}): {generated['error']}"
+            return failed_sample(
+                "reference_execution",
+                f"reference implementation failed on input {number}: {generated.get('error', generated['status'])}",
             )
         tests.append((generated["test"], generated["test_name"]))
         outputs.append(generated["output"])
 
-    report = run_validated_tests(submitted_code, tests)
+    try:
+        report = run_validated_tests(submitted_code, tests)
+    except MissingGeneratedModuleError as exc:
+        return failed_sample("test_execution", exc)
     pred = "YES" if report["failed"] == 0 else "NO"
     return pred, {
         "function_signature": signature,
         "output_format": output_format,
         "function_name": function_name,
         "candidate_implementation": candidate,
-        "inputs": [{"args": input_args, "kwargs": input_kwargs} for input_args, input_kwargs in inputs],
+        "inputs": [
+            {"args": reference_input_for_json(input_args), "kwargs": reference_input_for_json(input_kwargs)}
+            for input_args, input_kwargs in inputs
+        ],
+        "input_literals": [repr({"args": input_args, "kwargs": input_kwargs}) for input_args, input_kwargs in inputs],
         "generated_tests": [test for test, _ in tests],
         "test_sources": ["reference_output"] * len(tests),
         "reference_outputs": outputs,
@@ -530,6 +574,8 @@ def main() -> None:
                         raise
                     print(f"[ERROR] model={model_name} task_id={s['task_id']} variant={s['variant']} mode={mode}")
                     print(traceback.format_exc())
+                except Exception as e:
+                    continue
 
                 row = {
                     "benchmark": args.benchmark,

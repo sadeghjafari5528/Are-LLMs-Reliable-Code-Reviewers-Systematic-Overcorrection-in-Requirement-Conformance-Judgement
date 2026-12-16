@@ -104,6 +104,8 @@ def json_safe(value: Any, depth: int = 0) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if isinstance(value, dict):
+        if len({str(key) for key in value}) != len(value):
+            return repr(value)
         return {
             str(key): json_safe(item, depth + 1)
             for key, item in value.items()

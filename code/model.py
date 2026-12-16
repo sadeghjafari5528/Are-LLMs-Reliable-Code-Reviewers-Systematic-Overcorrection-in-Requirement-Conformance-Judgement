@@ -149,7 +149,6 @@ class AnthropicModel:
             model=self.model_name,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=self.max_tokens,
-            temperature=self.temperature,
         )
         # anthropic returns a list of content blocks
         return (resp.content[0].text or "").strip()
